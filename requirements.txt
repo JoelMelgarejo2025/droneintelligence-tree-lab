@@ -5,4 +5,5 @@ rasterio==1.4.3
 numpy==2.2.1
 pillow==11.0.0
 deepforest==2.1.0
+transformers<5,!=4.57.0,!=4.57.1
 

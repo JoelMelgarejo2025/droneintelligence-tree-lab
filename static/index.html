@@ -16,6 +16,10 @@
       <h1>Analizar ortofoto</h1>
       <p>Carga un GeoTIFF con coordenadas para verlo en el mapa y contar árboles.</p>
       <div class="upload">
+        <label for="samples" class="muted">O usar una de las seis ortofotos incluidas:</label>
+        <select id="samples" style="width:100%;margin:8px 0;padding:10px;border-radius:7px;background:#0c1420;color:#e8edf4;border:1px solid #394a61"><option value="">Cargando muestras…</option></select>
+        <button id="loadSample" class="secondary">Abrir ortofoto de muestra</button>
+        <div style="border-top:1px solid #273244;margin:16px 0"></div>
         <input id="file" type="file" accept=".tif,.tiff,image/tiff">
         <button id="load">Cargar ortofoto</button>
       </div>
@@ -37,6 +41,21 @@
     let imageLayer=null, detections=null, sessionId=null;
     const $=id=>document.getElementById(id);
     function status(message,error=false){$('status').textContent=message;$('status').classList.toggle('error',error)}
+    function showResult(result){
+      sessionId=result.id;$('filename').textContent=result.filename;$('dimensions').textContent=`${result.width.toLocaleString()} × ${result.height.toLocaleString()}`;$('crs').textContent=result.crs;$('count').textContent='—';
+      const bounds=result.bounds; if(imageLayer)map.removeLayer(imageLayer);if(detections)map.removeLayer(detections);
+      imageLayer=L.imageOverlay(result.preview+'?v='+Date.now(),[[bounds[0],bounds[1]],[bounds[2],bounds[3]]],{opacity:.96}).addTo(map);
+      map.fitBounds([[bounds[0],bounds[1]],[bounds[2],bounds[3]]]);$('maphint').hidden=true;$('detect').disabled=false;
+    }
+    fetch('/api/samples').then(r=>r.json()).then(samples=>{
+      $('samples').innerHTML='<option value="">Selecciona una ortofoto…</option>'+samples.map(s=>`<option value="${s.name}">${s.label}</option>`).join('');
+    }).catch(()=>{$('samples').innerHTML='<option value="">Sin muestras disponibles</option>'});
+    $('loadSample').onclick=async()=>{
+      const name=$('samples').value;if(!name){status('Selecciona una ortofoto de muestra.',true);return}
+      $('loadSample').disabled=true;$('detect').disabled=true;status('Preparando ortofoto de muestra…');
+      try{const response=await fetch('/api/samples/'+encodeURIComponent(name),{method:'POST'});const result=await response.json();if(!response.ok)throw new Error(result.detail||'No se pudo abrir la muestra.');showResult(result);status('Ortofoto lista. Puedes ejecutar la detección.');}
+      catch(error){status(error.message,true)}finally{$('loadSample').disabled=false}
+    };
     $('load').onclick=async()=>{
       const file=$('file').files[0]; if(!file){status('Selecciona primero un archivo .tif o .tiff.',true);return}
       $('load').disabled=true;$('detect').disabled=true;$('count').textContent='—';status('Cargando y preparando la previsualización…');
@@ -44,10 +63,7 @@
         const form=new FormData();form.append('file',file);
         const response=await fetch('/api/orthophotos',{method:'POST',body:form});
         const result=await response.json();if(!response.ok)throw new Error(result.detail||'No se pudo cargar la ortofoto.');
-        sessionId=result.id;$('filename').textContent=result.filename;$('dimensions').textContent=`${result.width.toLocaleString()} × ${result.height.toLocaleString()}`;$('crs').textContent=result.crs;
-        const bounds=result.bounds; if(imageLayer)map.removeLayer(imageLayer);if(detections)map.removeLayer(detections);
-        imageLayer=L.imageOverlay(result.preview+'?v='+Date.now(),[[bounds[0],bounds[1]],[bounds[2],bounds[3]]],{opacity:.96}).addTo(map);
-        map.fitBounds([[bounds[0],bounds[1]],[bounds[2],bounds[3]]]);$('maphint').hidden=true;$('detect').disabled=false;
+        showResult(result);
         status('Ortofoto lista. Puedes ejecutar la detección.');
       }catch(error){status(error.message,true)}finally{$('load').disabled=false}
     };

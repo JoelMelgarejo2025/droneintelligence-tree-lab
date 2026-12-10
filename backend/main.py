@@ -16,6 +16,7 @@ from rasterio.warp import calculate_default_transform, reproject
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / ".data" / "sessions"
 STATIC = ROOT / "static"
+SAMPLES = ROOT / "sample_data"
 MAX_UPLOAD_BYTES = 512 * 1024 * 1024
 MAX_PREVIEW_EDGE = 2200
 DATA.mkdir(parents=True, exist_ok=True)
@@ -25,9 +26,81 @@ app.mount("/static", StaticFiles(directory=STATIC), name="static")
 _detector = None
 
 
+def prepare_orthophoto(raster_path: Path, folder: Path, session_id: str, filename: str):
+    with rasterio.open(raster_path) as src:
+        if not src.crs:
+            raise HTTPException(422, "La ortofoto no tiene sistema de coordenadas (CRS).")
+        if src.count < 3:
+            raise HTTPException(422, "Se necesitan al menos 3 bandas RGB.")
+        scale = min(1.0, MAX_PREVIEW_EDGE / max(src.width, src.height))
+        width, height = max(1, round(src.width * scale)), max(1, round(src.height * scale))
+        rgb = src.read(indexes=[1, 2, 3], out_shape=(3, height, width), resampling=Resampling.bilinear)
+        if rgb.dtype != np.uint8:
+            stretched = np.zeros(rgb.shape, dtype=np.uint8)
+            for band in range(3):
+                raw = rgb[band].astype(np.float32)
+                valid = raw[np.isfinite(raw)]
+                low, high = np.percentile(valid, (2, 98)) if valid.size else (0, 1)
+                stretched[band] = np.clip((raw - low) * 255 / max(high - low, 1), 0, 255).astype(np.uint8)
+            rgb = stretched
+        preview_transform, out_width, out_height = calculate_default_transform(
+            src.crs, "EPSG:4326", width, height, *src.bounds
+        )
+        factor = min(1.0, MAX_PREVIEW_EDGE / max(out_width, out_height))
+        small_width, small_height = max(1, round(out_width * factor)), max(1, round(out_height * factor))
+        from affine import Affine
+        preview_transform *= Affine.scale(out_width / small_width, out_height / small_height)
+        preview = np.zeros((3, small_height, small_width), dtype=np.uint8)
+        source_transform = src.transform * rasterio.Affine.scale(src.width / width, src.height / height)
+        for band in range(3):
+            reproject(rgb[band], preview[band], src_transform=source_transform, src_crs=src.crs,
+                      dst_transform=preview_transform, dst_crs="EPSG:4326", resampling=Resampling.bilinear)
+        alpha = np.where(np.any(preview > 3, axis=0), 255, 0).astype(np.uint8)
+        rgba = np.dstack([np.moveaxis(preview, 0, -1), alpha])
+        Image.fromarray(rgba, "RGBA").save(folder / "preview.png", optimize=True)
+        west, south, east, north = rasterio.transform.array_bounds(small_height, small_width, preview_transform)
+        return {"id": session_id, "filename": filename, "width": src.width, "height": src.height,
+                "crs": src.crs.to_string(), "bounds": [south, west, north, east],
+                "preview": f"/api/sessions/{session_id}/preview.png"}
+
+
 @app.get("/")
 def home():
     return FileResponse(STATIC / "index.html")
+
+
+@app.get("/api/samples")
+def list_samples():
+    labels = {
+        "Colombia.tif": "Colombia",
+        "Chile.tif": "Chile",
+        "Estados_Unidos.tif": "Estados Unidos",
+        "Reino_Unido.tif": "Reino Unido",
+        "Dinamarca.tif": "Dinamarca",
+        "Nigeria.tif": "Nigeria",
+    }
+    return [{"name": path.name, "label": labels.get(path.name, path.name)}
+            for path in sorted(SAMPLES.glob("*.tif"))]
+
+
+@app.post("/api/samples/{sample_name}")
+def load_sample(sample_name: str):
+    source = SAMPLES / Path(sample_name).name
+    if Path(sample_name).name != sample_name or not source.is_file():
+        raise HTTPException(404, "No se encontró esa ortofoto de prueba.")
+    session_id = uuid.uuid4().hex
+    folder = DATA / session_id
+    folder.mkdir(parents=True)
+    target = folder / "orthophoto.tif"
+    try:
+        shutil.copyfile(source, target)
+        return prepare_orthophoto(target, folder, session_id, sample_name)
+    except HTTPException:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
+    except Exception as exc:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise HTTPException(422, f"No se pudo preparar la ortofoto: {exc}") from exc
 
 
 @app.post("/api/orthophotos")
@@ -47,39 +120,7 @@ async def upload_orthophoto(file: UploadFile = File(...)):
                 if size > MAX_UPLOAD_BYTES:
                     raise HTTPException(413, "El archivo supera el límite de 512 MB.")
                 out.write(chunk)
-        with rasterio.open(raster_path) as src:
-            if not src.crs:
-                raise HTTPException(422, "La ortofoto no tiene sistema de coordenadas (CRS).")
-            if src.count < 3:
-                raise HTTPException(422, "Se necesitan al menos 3 bandas RGB.")
-            scale = min(1.0, MAX_PREVIEW_EDGE / max(src.width, src.height))
-            width, height = max(1, round(src.width * scale)), max(1, round(src.height * scale))
-            rgb = src.read(indexes=[1, 2, 3], out_shape=(3, height, width), resampling=Resampling.bilinear)
-            if rgb.dtype != np.uint8:
-                stretched = np.zeros(rgb.shape, dtype=np.uint8)
-                for band in range(3):
-                    raw = rgb[band].astype(np.float32)
-                    valid = raw[np.isfinite(raw)]
-                    low, high = np.percentile(valid, (2, 98)) if valid.size else (0, 1)
-                    stretched[band] = np.clip((raw - low) * 255 / max(high - low, 1), 0, 255).astype(np.uint8)
-                rgb = stretched
-            preview_transform, out_width, out_height = calculate_default_transform(
-                src.crs, "EPSG:4326", width, height, *src.bounds
-            )
-            factor = min(1.0, MAX_PREVIEW_EDGE / max(out_width, out_height))
-            small_width, small_height = max(1, round(out_width * factor)), max(1, round(out_height * factor))
-            from affine import Affine
-            preview_transform *= Affine.scale(out_width / small_width, out_height / small_height)
-            preview = np.zeros((3, small_height, small_width), dtype=np.uint8)
-            source_transform = src.transform * rasterio.Affine.scale(src.width / width, src.height / height)
-            for band in range(3):
-                reproject(rgb[band], preview[band], src_transform=source_transform, src_crs=src.crs,
-                          dst_transform=preview_transform, dst_crs="EPSG:4326", resampling=Resampling.bilinear)
-            Image.fromarray(np.moveaxis(preview, 0, -1), "RGB").save(folder / "preview.png", optimize=True)
-            west, south, east, north = rasterio.transform.array_bounds(small_height, small_width, preview_transform)
-            info = {"id": session_id, "filename": Path(file.filename or "ortofoto.tif").name,
-                    "width": src.width, "height": src.height, "crs": src.crs.to_string(),
-                    "bounds": [south, west, north, east], "preview": f"/api/sessions/{session_id}/preview.png"}
+        info = prepare_orthophoto(raster_path, folder, session_id, Path(file.filename or "ortofoto.tif").name)
     except HTTPException:
         shutil.rmtree(folder, ignore_errors=True)
         raise

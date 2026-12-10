@@ -4,16 +4,18 @@ Aplicación local mínima para cargar un GeoTIFF, ver su previsualización georr
 
 ## Iniciar en Windows
 
-Requiere Python 3.11. Desde la carpeta del proyecto:
+Requiere Python 3.12. Desde la carpeta del proyecto:
 
 ```powershell
-py -3.11 -m venv .venv
+py -3.12 -m venv .venv
 .venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
 python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
 ```
 
 Abre <http://127.0.0.1:8000>. Selecciona un GeoTIFF RGB con CRS y pulsa **Detectar árboles**. La primera detección requiere conexión a Internet para que DeepForest descargue sus pesos preentrenados.
+
+En este entorno local, el selector incluye seis muestras georreferenciadas de Colombia, Chile, Estados Unidos, Reino Unido, Dinamarca y Nigeria. Por tamaño y privacidad, los GeoTIFF se conservan localmente y no se publican en GitHub. Si se clona el repositorio en otro equipo, coloca los archivos de prueba en `sample_data/` o cárgalos desde el selector de archivo.
 
 ## Qué incluye
 
