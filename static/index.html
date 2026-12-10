@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Tree Lab · Ortofotos</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <style>
+    :root{color-scheme:dark;font:15px/1.5 Inter,system-ui,Segoe UI,sans-serif;background:#0b111a;color:#e8edf4}*{box-sizing:border-box}body{margin:0}header{height:64px;display:flex;align-items:center;justify-content:space-between;padding:0 22px;border-bottom:1px solid #273244;background:#111a26}header strong{font-size:17px}header span,.muted{color:#93a2b7;font-size:13px}.layout{display:grid;grid-template-columns:340px 1fr;height:calc(100vh - 64px)}aside{padding:22px;border-right:1px solid #273244;overflow:auto}h1{font-size:22px;margin:4px 0}p{color:#aab5c4;margin:8px 0 18px}.upload{border:1px dashed #52647d;border-radius:12px;padding:18px;background:#111a26}input[type=file]{width:100%;font-size:13px;color:#b8c4d3}button{width:100%;border:0;border-radius:8px;padding:11px;margin-top:12px;background:#35a7ff;color:#04111d;font-weight:700;cursor:pointer}button:disabled{opacity:.48;cursor:wait}.secondary{background:#27384c;color:#e8edf4}.card{border-radius:10px;background:#131e2c;padding:14px;margin-top:16px}.row{display:flex;justify-content:space-between;margin:5px 0;color:#aeb9c8;font-size:13px}.row b{color:#fff}.status{min-height:24px;font-size:13px;color:#9cbbd5;margin-top:12px}.status.error{color:#ff9c90}.hint{font-size:12px;color:#8291a5;margin-top:18px}main{position:relative;min-width:0}#map{height:100%;background:#101923}.empty{position:absolute;z-index:500;top:16px;left:50%;transform:translateX(-50%);background:#101a27eF;border:1px solid #304158;padding:9px 14px;border-radius:8px;color:#aebdce;font-size:13px;pointer-events:none}.leaflet-container{background:#101923}.leaflet-control-attribution{display:none}@media(max-width:760px){.layout{grid-template-columns:1fr;height:auto;min-height:calc(100vh - 64px)}aside{border-right:0;border-bottom:1px solid #273244}main{height:55vh}}
+  </style>
+</head>
+<body>
+  <header><strong>🌳 Tree Lab</strong><span>Pruebas locales · detección de árboles</span></header>
+  <div class="layout">
+    <aside>
+      <h1>Analizar ortofoto</h1>
+      <p>Carga un GeoTIFF con coordenadas para verlo en el mapa y contar árboles.</p>
+      <div class="upload">
+        <input id="file" type="file" accept=".tif,.tiff,image/tiff">
+        <button id="load">Cargar ortofoto</button>
+      </div>
+      <div class="card">
+        <div class="row"><span>Archivo</span><b id="filename">—</b></div>
+        <div class="row"><span>Tamaño</span><b id="dimensions">—</b></div>
+        <div class="row"><span>Coordenadas</span><b id="crs">—</b></div>
+        <div class="row"><span>Árboles detectados</span><b id="count">—</b></div>
+        <button id="detect" class="secondary" disabled>Detectar árboles</button>
+      </div>
+      <div id="status" class="status" role="status">Esperando una ortofoto.</div>
+      <div class="hint">El modelo DeepForest genera cajas de detección; los resultados son experimentales y deben revisarse visualmente.</div>
+    </aside>
+    <main><div id="map"></div><div class="empty" id="maphint">La ortofoto aparecerá aquí</div></main>
+  </div>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script>
+    const map=L.map('map',{zoomControl:true,attributionControl:false}).setView([0,0],2);
+    let imageLayer=null, detections=null, sessionId=null;
+    const $=id=>document.getElementById(id);
+    function status(message,error=false){$('status').textContent=message;$('status').classList.toggle('error',error)}
+    $('load').onclick=async()=>{
+      const file=$('file').files[0]; if(!file){status('Selecciona primero un archivo .tif o .tiff.',true);return}
+      $('load').disabled=true;$('detect').disabled=true;$('count').textContent='—';status('Cargando y preparando la previsualización…');
+      try{
+        const form=new FormData();form.append('file',file);
+        const response=await fetch('/api/orthophotos',{method:'POST',body:form});
+        const result=await response.json();if(!response.ok)throw new Error(result.detail||'No se pudo cargar la ortofoto.');
+        sessionId=result.id;$('filename').textContent=result.filename;$('dimensions').textContent=`${result.width.toLocaleString()} × ${result.height.toLocaleString()}`;$('crs').textContent=result.crs;
+        const bounds=result.bounds; if(imageLayer)map.removeLayer(imageLayer);if(detections)map.removeLayer(detections);
+        imageLayer=L.imageOverlay(result.preview+'?v='+Date.now(),[[bounds[0],bounds[1]],[bounds[2],bounds[3]]],{opacity:.96}).addTo(map);
+        map.fitBounds([[bounds[0],bounds[1]],[bounds[2],bounds[3]]]);$('maphint').hidden=true;$('detect').disabled=false;
+        status('Ortofoto lista. Puedes ejecutar la detección.');
+      }catch(error){status(error.message,true)}finally{$('load').disabled=false}
+    };
+    $('detect').onclick=async()=>{
+      if(!sessionId)return;$('detect').disabled=true;status('Ejecutando DeepForest. La primera vez descarga el modelo…');
+      try{
+        const response=await fetch(`/api/sessions/${sessionId}/detect`,{method:'POST'});const result=await response.json();
+        if(!response.ok)throw new Error(result.detail||'Falló la detección.');
+        if(detections)map.removeLayer(detections);
+        detections=L.geoJSON(result,{style:{color:'#7bff9b',weight:2,fillColor:'#7bff9b',fillOpacity:.13}}).addTo(map);
+        $('count').textContent=result.count.toLocaleString();status('Detección terminada. Revisa las cajas sobre la imagen.');
+      }catch(error){status(error.message,true)}finally{$('detect').disabled=false}
+    };
+  </script>
+</body>
+</html>
+
